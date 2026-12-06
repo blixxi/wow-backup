@@ -268,12 +268,27 @@ $btnSave.Add_Click({
                 $excludeDir = Join-Path $gitDirPath "info"
                 if (-not (Test-Path -LiteralPath $excludeDir)) { New-Item -ItemType Directory -Path $excludeDir -Force | Out-Null }
                 @(
-                    "# Nur Interface/ und WTF/ sichern"
-                    "*"
-                    "!/Interface/"
-                    "!/Interface/**"
+                    "# Alles im Hauptordner ignorieren"
+                    "/*"
+                    ""
+                    "# Gewuenschte Ordner erlauben"
                     "!/WTF/"
+                    "!/Interface/"
+                    "!/Fonts/"
+                    "!/Git-Scripte/"
                     "!/WTF/**"
+                    "!/Interface/**"
+                    "!/Fonts/**"
+                    "!/Git-Scripte/**"
+                    ""
+                    "# Einzelne Dateien im Hauptordner"
+                    "!.gitignore"
+                    "!backup.bat"
+                    "!.curseclient"
+                    ""
+                    "# Unnoetige WoW-Backup-Dateien ausschliessen"
+                    "*.bak"
+                    "*.old"
                 ) | Set-Content -LiteralPath (Join-Path $excludeDir "exclude") -Encoding UTF8
             }
         }

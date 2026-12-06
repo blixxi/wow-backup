@@ -367,16 +367,31 @@ function Do-Download {
         if ($res.Code -ne 0) { Fail ("FEHLER bei git init: " + (Get-GitMsg $res)); return }
         # funktioniert auch mit aelteren Git-Versionen ohne "init -b"
         [void](Run-Git "symbolic-ref HEAD refs/heads/$BRANCH")
-        # Positivliste: nur Interface/ und WTF/ sichern
+        # Positivliste fuer neue WoW-Repositories
         $excludeDir = Join-Path $env:GIT_DIR "info"
         if (-not (Test-Path -LiteralPath $excludeDir)) { New-Item -ItemType Directory -Path $excludeDir -Force | Out-Null }
         @(
-            "# Nur Interface/ und WTF/ sichern"
-            "*"
-            "!/Interface/"
-            "!/Interface/**"
+            "# Alles im Hauptordner ignorieren"
+            "/*"
+            ""
+            "# Gewuenschte Ordner erlauben"
             "!/WTF/"
+            "!/Interface/"
+            "!/Fonts/"
+            "!/Git-Scripte/"
             "!/WTF/**"
+            "!/Interface/**"
+            "!/Fonts/**"
+            "!/Git-Scripte/**"
+            ""
+            "# Einzelne Dateien im Hauptordner"
+            "!.gitignore"
+            "!backup.bat"
+            "!.curseclient"
+            ""
+            "# Unnoetige WoW-Backup-Dateien ausschliessen"
+            "*.bak"
+            "*.old"
         ) | Set-Content -LiteralPath (Join-Path $excludeDir "exclude") -Encoding UTF8
     }
 

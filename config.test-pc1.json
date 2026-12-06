@@ -1,0 +1,10 @@
+{
+  "Name": "Test-PC 1",
+  "GitDir": ".\\testdata\\pc1\\git-db",
+  "WorkTree": ".\\testdata\\pc1\\wow-work",
+  "MegaFolder": ".\\testdata\\mega-sync",
+  "BaseFileName": "Wow-Base.bundle.enc",
+  "UpdateFileName": "Wow-Update.bundle.enc",
+  "KeyCachePath": ".\\testdata\\pc1\\WoWBackup-Key.dat",
+  "Branch": "master"
+}

@@ -167,6 +167,12 @@ function New-SnapshotCommit($TreeSpec, $Parent, $Message) {
 
 # Prueft, ob in Google Drive ein Stand liegt, den dieser PC nicht kennt (anderer Rechner war zwischenzeitlich aktiv).
 # Gibt $true zurueck, wenn weitergemacht werden darf.
+function New-ActionTempDir() {
+    $d = Join-Path $env:TEMP ("WowBackup-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+    return $d
+}
+
 function Confirm-RemoteUpdate($Password, [switch]$AllowOverwriteOnError) {
     $quelle = $null
     if (Test-Path -LiteralPath $UPDATE_DATEI) { $quelle = $UPDATE_DATEI }
@@ -174,7 +180,8 @@ function Confirm-RemoteUpdate($Password, [switch]$AllowOverwriteOnError) {
     if (-not $quelle) { return $true }
 
     Write-Log "Pruefe, ob in Google Drive ein unbekannter Stand liegt..."
-    $tempRemote = "$env:TEMP\Wow-remote-check.bundle"
+    $tempDir = New-ActionTempDir
+    $tempRemote = Join-Path $tempDir "Wow-remote-check.bundle"
     try {
         Unprotect-BundleFile $quelle $tempRemote $Password
         $mark = Get-Sha $MEGA_REF
@@ -190,7 +197,7 @@ function Confirm-RemoteUpdate($Password, [switch]$AllowOverwriteOnError) {
         }
         return (Confirm-Box ("Der vorhandene Stand in Google Drive konnte nicht geprueft werden:" + $NL + $_.Exception.Message + $NL + $NL + "Bei einem Tippfehler im Passwort bitte 'Nein' waehlen!" + $NL + "Trotzdem mit dem neuen Basis-Bundle ueberschreiben?") "Google-Drive-Stand nicht pruefbar")
     } finally {
-        Remove-TempFiles @($tempRemote)
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -218,6 +225,42 @@ function Get-SizeText($Path) {
     return ("{0:N1} MB" -f ((New-Object System.IO.FileInfo $Path).Length / 1MB))
 }
 
+function Get-CloudConflictFiles($Folder) {
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -ErrorAction SilentlyContinue)) { return ,@() }
+    return ,@(Get-ChildItem -LiteralPath $Folder -Filter "*.bundle.enc" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '\(\d+\)\.bundle\.enc$' } |
+        Select-Object -ExpandProperty Name)
+}
+
+function Get-CloudSyncState($Folder) {
+    if (-not $Folder) { return $null }
+    $p = Join-Path $Folder "sync-state.json"
+    if (-not (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Write-CloudSyncState($Folder, $Type) {
+    if (-not $Folder) { return }
+    $p = Join-Path $Folder "sync-state.json"
+    $seq = 1
+    $prev = Get-CloudSyncState $Folder
+    if ($prev -and $prev.Sequence) {
+        $seq = [int]$prev.Sequence + 1
+    }
+    $obj = [ordered]@{
+        Computer  = $env:COMPUTERNAME
+        Timestamp = (Get-Date -Format "dd.MM.yyyy HH:mm")
+        Type      = $Type
+        Sequence  = $seq
+    }
+    $json = $obj | ConvertTo-Json -Depth 2
+    [System.IO.File]::WriteAllText($p, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+}
+
 # ---------------------------------------------------------------- Aktionen
 #
 # Prinzip: In Google Drive liegen nur Snapshots (kein Verlauf):
@@ -233,6 +276,11 @@ function Do-Upload {
 
     if (-not (Test-Path -LiteralPath $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
     if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: Google-Drive-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    $conflicts = Get-CloudConflictFiles $MEGA_ORDNER
+    if ($conflicts.Count -gt 0) {
+        Fail ("FEHLER: Google-Drive-Konfliktdatei(en) gefunden: " + ($conflicts -join ", ") + $NL + "Bitte zuerst im Backup-Ordner bereinigen!") "Abgebrochen (Drive-Konflikt)"
+        return
+    }
     $baseSha = Get-Sha $ANKER
     if (-not $baseSha) { Fail "FEHLER: Kein '$ANKER' Anker gefunden! Bitte einmal 'Neues Basis-Bundle' erstellen."; return }
 
@@ -260,8 +308,9 @@ function Do-Upload {
         return
     }
 
-    $tempBundle = "$env:TEMP\Wow-Update.bundle.tmp"
-    $tempEnc = "$env:TEMP\Wow-Update.bundle.enc.tmp"
+    $tempDir = New-ActionTempDir
+    $tempBundle = Join-Path $tempDir "Wow-Update.bundle.tmp"
+    $tempEnc = Join-Path $tempDir "Wow-Update.bundle.enc.tmp"
     try {
         Set-Progress 50 "[3/4] Packe Update-Bundle..."
         Write-Log "[3/4] Erstelle Update-Bundle (nur Unterschied zum Basis-Stand)..."
@@ -286,10 +335,11 @@ function Do-Upload {
         }
         Move-Item -LiteralPath $tempEnc -Destination $UPDATE_DATEI -Force
     } finally {
-        Remove-TempFiles @($tempBundle, $tempEnc)
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     [void](Run-Git "update-ref $MEGA_REF $stateSha")
+    Write-CloudSyncState $MEGA_ORDNER "Update"
     $groesse = Get-SizeText $UPDATE_DATEI
     Write-Log "ERFOLG: Verschluesseltes Update-Bundle gespeichert ($groesse)!" "LightGreen"
     Set-Progress 100 "Fertig! (Update-Bundle: $groesse)"
@@ -317,6 +367,17 @@ function Do-Download {
         if ($res.Code -ne 0) { Fail ("FEHLER bei git init: " + (Get-GitMsg $res)); return }
         # funktioniert auch mit aelteren Git-Versionen ohne "init -b"
         [void](Run-Git "symbolic-ref HEAD refs/heads/$BRANCH")
+        # Positivliste: nur Interface/ und WTF/ sichern
+        $excludeDir = Join-Path $env:GIT_DIR "info"
+        if (-not (Test-Path -LiteralPath $excludeDir)) { New-Item -ItemType Directory -Path $excludeDir -Force | Out-Null }
+        @(
+            "# Nur Interface/ und WTF/ sichern"
+            "*"
+            "!/Interface/"
+            "!/Interface/**"
+            "!/WTF/"
+            "!/WTF/**"
+        ) | Set-Content -LiteralPath (Join-Path $excludeDir "exclude") -Encoding UTF8
     }
 
     $hasCommits = ((Run-Git "rev-parse --verify HEAD").Code -eq 0)
@@ -334,8 +395,9 @@ function Do-Download {
         }
     }
 
-    $tempBase = "$env:TEMP\Wow-Base-dec.bundle"
-    $tempUpd = "$env:TEMP\Wow-Update-dec.bundle"
+    $tempDir = New-ActionTempDir
+    $tempBase = Join-Path $tempDir "Wow-Base-dec.bundle"
+    $tempUpd = Join-Path $tempDir "Wow-Update-dec.bundle"
     try {
         $baseSha = $null
         $mitUpdate = Test-Path -LiteralPath $UPDATE_DATEI
@@ -421,7 +483,7 @@ function Do-Download {
         Write-Log "ERFOLG: Stand aus Google Drive geladen!" "LightGreen"
         Set-Progress 100 "Fertig! (Stand aktuell)"
     } finally {
-        Remove-TempFiles @($tempBase, $tempUpd)
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -434,6 +496,11 @@ function Do-NewBase {
 
     if (-not (Test-Path -LiteralPath $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
     if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: Google-Drive-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    $conflicts = Get-CloudConflictFiles $MEGA_ORDNER
+    if ($conflicts.Count -gt 0) {
+        Fail ("FEHLER: Google-Drive-Konfliktdatei(en) gefunden: " + ($conflicts -join ", ") + $NL + "Bitte zuerst im Backup-Ordner bereinigen!") "Abgebrochen (Drive-Konflikt)"
+        return
+    }
 
     Set-Progress 10 "[1/4] Sichere letzte Aenderungen..."
     Write-Log "[1/4] Sichere letzte Aenderungen..."
@@ -449,8 +516,9 @@ function Do-NewBase {
         return
     }
 
-    $tempBundle = "$env:TEMP\Wow-Base.bundle.tmp"
-    $tempEnc = "$env:TEMP\Wow-Base.bundle.enc.tmp"
+    $tempDir = New-ActionTempDir
+    $tempBundle = Join-Path $tempDir "Wow-Base.bundle.tmp"
+    $tempEnc = Join-Path $tempDir "Wow-Base.bundle.enc.tmp"
     try {
         Set-Progress 30 "[2/4] Erstelle Basis-Bundle..."
         Write-Log "[2/4] Erstelle Basis-Bundle (bitte warten)..."
@@ -476,7 +544,7 @@ function Do-NewBase {
         Write-Log "[4/4] Verschiebe Basis-Bundle nach Google Drive..."
         Move-Item -LiteralPath $tempEnc -Destination $BASE_DATEI -Force
     } finally {
-        Remove-TempFiles @($tempBundle, $tempEnc)
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     if (Test-Path -LiteralPath $UPDATE_DATEI) { Remove-Item -LiteralPath $UPDATE_DATEI -Force }
@@ -486,6 +554,7 @@ function Do-NewBase {
         return
     }
     [void](Run-Git "update-ref $MEGA_REF $baseSha")
+    Write-CloudSyncState $MEGA_ORDNER "Basis"
 
     $groesse = Get-SizeText $BASE_DATEI
     Write-Log "ERFOLG: Neues verschluesseltes Basis-Bundle erstellt ($groesse)!" "LightGreen"

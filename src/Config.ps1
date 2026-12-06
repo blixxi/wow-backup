@@ -83,7 +83,8 @@ function Get-ConfigCandidates() {
     $files = Get-ChildItem -LiteralPath $SCRIPT_DIR -Filter "config*.json" -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -ne "config.example.json" }
 
-    $priority = @{ "config.live.json" = 0; "config.json" = 1; "config.test.json" = 2 }
+    $pcConfig = "config.$($env:COMPUTERNAME).json"
+    $priority = @{ $pcConfig = -1; "config.live.json" = 0; "config.json" = 1; "config.test-pc1.json" = 2; "config.test-pc2.json" = 3 }
     $sorted = $files | Sort-Object @{ Expression = {
         if ($priority.ContainsKey($_.Name)) { $priority[$_.Name] } else { 10 }
     }}, Name

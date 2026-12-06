@@ -1,7 +1,9 @@
-# Live-Konfiguration (enthaelt lokale Systempfade)
-config.live.json
+# Lokale/Rechner-spezifische Konfigurationen (enthalten lokale Systempfade)
 config.json
-config.local.json
+config.*.json
+!config.example.json
+!config.test-pc1.json
+!config.test-pc2.json
 
 # Testdaten und temporaere Test-Artefakte
 testdata/

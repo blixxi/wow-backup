@@ -112,6 +112,15 @@ function Apply-SelectedConfig($ConfigFile) {
         Write-Log "  GitDir:     $env:GIT_DIR" "DarkGray"
         Write-Log "  WorkTree:   $env:GIT_WORK_TREE" "DarkGray"
         Write-Log "  MegaFolder: $MEGA_ORDNER" "DarkGray"
+        $cs = Get-CloudSyncState $MEGA_ORDNER
+        if ($cs) {
+            $lblStatus.Text = "Status: Bereit | Cloud: $($cs.Computer) ($($cs.Timestamp))"
+            Write-Log "  Letzter Cloud-Stand: $($cs.Computer) am $($cs.Timestamp) ($($cs.Type), #$($cs.Sequence))" "Yellow"
+        }
+        $conflicts = Get-CloudConflictFiles $MEGA_ORDNER
+        if ($conflicts.Count -gt 0) {
+            Write-Log ("WARNUNG: Google-Drive-Konfliktdatei(en) gefunden: " + ($conflicts -join ", ")) "Red"
+        }
     } catch {
         $form.Text = "WoW-Addon Git-Backup (AES-256)"
         $txtPass.Text = ""

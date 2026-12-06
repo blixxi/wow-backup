@@ -63,10 +63,10 @@ function Select-FolderInto($TextBox, $Description) {
 }
 
 [void](New-DarkLabel "Name der Config:" 20 20)
-$txtName = New-DarkTextBox "Live-System" 165 17 385
+$txtName = New-DarkTextBox $env:COMPUTERNAME 165 17 385
 
 [void](New-DarkLabel "Zieldatei:" 20 56)
-$txtTarget = New-DarkTextBox (Join-Path $SCRIPT_DIR "config.live.json") 165 53 295
+$txtTarget = New-DarkTextBox (Join-Path $SCRIPT_DIR "config.$($env:COMPUTERNAME).json") 165 53 295
 $btnTarget = New-BrowseButton 465 52 "Datei..."
 
 [void](New-DarkLabel "Git-Datenbank (GitDir):" 20 96)
@@ -135,38 +135,64 @@ function Update-GitStatus {
         $localVer = [version]$matches[1]
     }
 
-    $latestVer = $null
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -TimeoutSec 3 -Headers @{ "User-Agent" = "WoW-Backup-Config" }
-        if ($rel.tag_name -match 'v?(\d+\.\d+\.\d+)') {
-            $latestVer = [version]$matches[1]
-        }
-    } catch { }
-
-    if ($localVer -and $latestVer) {
-        if ($localVer -ge $latestVer) {
-            $lblGitStatus.Text = "Installiert: $localVer (Aktuell)"
-            $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
-            $txtGitUrl.Visible = $false
-            $btnCopyUrl.Visible = $false
-        } else {
-            $lblGitStatus.Text = "Installiert: $localVer (Update verfuegbar: $latestVer)"
-            $lblGitStatus.ForeColor = [System.Drawing.Color]::Yellow
-            $txtGitUrl.Visible = $true
-            $btnCopyUrl.Visible = $true
-        }
-    } elseif ($localVer) {
-        $lblGitStatus.Text = "Installiert: $localVer (Online-Pruefung nicht moeglich)"
-        $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
-        $txtGitUrl.Visible = $false
-        $btnCopyUrl.Visible = $false
-    } else {
+    if (-not $localVer) {
         $lblGitStatus.Text = "Installiert ($rawVer)"
         $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
         $txtGitUrl.Visible = $false
         $btnCopyUrl.Visible = $false
+        return
     }
+
+    $lblGitStatus.Text = "Installiert: $localVer (Pruefe Update...)"
+    $lblGitStatus.ForeColor = [System.Drawing.Color]::Cyan
+    $txtGitUrl.Visible = $false
+    $btnCopyUrl.Visible = $false
+
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript({
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -TimeoutSec 3 -Headers @{ "User-Agent" = "WoW-Backup-Config" }
+            if ($rel.tag_name -match 'v?(\d+\.\d+\.\d+)') {
+                return $matches[1]
+            }
+        } catch { }
+        return $null
+    })
+    $handle = $ps.BeginInvoke()
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 150
+    $timer.Add_Tick({
+        if (-not $handle.IsCompleted) { return }
+        $timer.Stop()
+        $timer.Dispose()
+        $latestVer = $null
+        try {
+            $res = $ps.EndInvoke($handle)
+            if ($res -and $res.Count -gt 0 -and $res[0]) {
+                $latestVer = [version]$res[0]
+            }
+        } catch { } finally {
+            $ps.Dispose()
+        }
+
+        if ($latestVer) {
+            if ($localVer -ge $latestVer) {
+                $lblGitStatus.Text = "Installiert: $localVer (Aktuell)"
+                $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
+            } else {
+                $lblGitStatus.Text = "Installiert: $localVer (Update verfuegbar: $latestVer)"
+                $lblGitStatus.ForeColor = [System.Drawing.Color]::Yellow
+                $txtGitUrl.Visible = $true
+                $btnCopyUrl.Visible = $true
+            }
+        } else {
+            $lblGitStatus.Text = "Installiert: $localVer (Online-Pruefung nicht moeglich)"
+            $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
+        }
+    })
+    $timer.Start()
 }
 
 $btnGitDir.Add_Click({ Select-FolderInto $txtGitDir "Ordner fuer die lokale Git-Datenbank waehlen" })
@@ -178,7 +204,7 @@ $btnTarget.Add_Click({
     $dlg.Title = "Konfigurationsdatei speichern unter"
     $dlg.Filter = "JSON-Konfiguration (*.json)|*.json"
     $dlg.InitialDirectory = $SCRIPT_DIR
-    $dlg.FileName = "config.live.json"
+    $dlg.FileName = "config.$($env:COMPUTERNAME).json"
     try {
         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             $txtTarget.Text = $dlg.FileName
@@ -239,6 +265,16 @@ $btnSave.Add_Click({
                     throw "git init fehlgeschlagen: $initOut"
                 }
                 & git.exe symbolic-ref HEAD ("refs/heads/" + $cfg.Branch) 2>$null
+                $excludeDir = Join-Path $gitDirPath "info"
+                if (-not (Test-Path -LiteralPath $excludeDir)) { New-Item -ItemType Directory -Path $excludeDir -Force | Out-Null }
+                @(
+                    "# Nur Interface/ und WTF/ sichern"
+                    "*"
+                    "!/Interface/"
+                    "!/Interface/**"
+                    "!/WTF/"
+                    "!/WTF/**"
+                ) | Set-Content -LiteralPath (Join-Path $excludeDir "exclude") -Encoding UTF8
             }
         }
 

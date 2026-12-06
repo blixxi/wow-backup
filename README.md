@@ -1,3 +1,5 @@
+[Deutsch](README.md) | [English](README.en.md)
+
 # WoW-Addon Git-Backup (AES-256)
 
 Verschlüsseltes Git-Backup für World of Warcraft (`Interface/` und `WTF/`) über einen Cloud-Sync-Ordner (z. B. Google Drive).

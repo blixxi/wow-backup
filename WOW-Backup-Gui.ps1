@@ -39,13 +39,15 @@ $form.ForeColor = [System.Drawing.Color]::White
 
 # ---------------------------------------------------------------- UI-Helfer
 
-function Write-Log($Text, $Color = "White") {
+function Write-Log($Text, $Color = "White", [switch]$NoDoEvents) {
     $logBox.SelectionStart = $logBox.TextLength
     $logBox.SelectionLength = 0
     $logBox.SelectionColor = [System.Drawing.Color]::FromName($Color)
     $logBox.AppendText($Text + [Environment]::NewLine)
     $logBox.ScrollToCaret()
-    [System.Windows.Forms.Application]::DoEvents()
+    if (-not $NoDoEvents) {
+        [System.Windows.Forms.Application]::DoEvents()
+    }
 }
 
 function Set-Progress($Percent, $StatusText) {
@@ -84,7 +86,7 @@ function Save-LocalPassword($PlainPassword) {
 }
 
 function Load-LocalPassword() {
-    if (Test-Path $KEY_CACHE) {
+    if (Test-Path -LiteralPath $KEY_CACHE) {
         try {
             $enc = [System.IO.File]::ReadAllBytes($KEY_CACHE)
             $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -284,7 +286,7 @@ function Unprotect-BundleFileV2($SourcePath, $DestPath, $Password) {
 
 # Altes Format (Salt | IV | AES-CBC, ohne MAC, PBKDF2-SHA1 mit 100000 Iterationen) - nur noch zum Lesen
 function Unprotect-LegacyBundleFile($SourcePath, $DestPath, $Password) {
-    $inStream = $null; $outStream = $null; $cryptoStream = $null; $aes = $null
+    $inStream = $null; $outStream = $null; $cryptoStream = $null; $aes = $null; $pbkdf2 = $null
     try {
         $inStream = [System.IO.File]::OpenRead($SourcePath)
         $salt = New-Object byte[] 16
@@ -311,6 +313,7 @@ function Unprotect-LegacyBundleFile($SourcePath, $DestPath, $Password) {
         if ($outStream) { $outStream.Dispose() }
         if ($inStream) { $inStream.Dispose() }
         if ($aes) { $aes.Dispose() }
+        if ($pbkdf2) { $pbkdf2.Dispose() }
     }
 }
 
@@ -355,7 +358,7 @@ function Remove-TempFiles($Paths) {
 
 function Handle-GitLine($Txt, [bool]$IsErr, $State, [bool]$LiveLog, $BasePct, $MaxPct) {
     if ($IsErr) {
-        if ($Txt -match "(\d+)%") {
+        if ($Txt -match '^(?:remote:\s+)?(?!fatal:|error:|warning:)[^:]+:\s+(\d{1,3})%\s+\(\d+/\d+\)') {
             $gitPct = [int]$matches[1]
             $lblStatus.Text = "Git: $Txt"
             if ($BasePct -ge 0 -and $MaxPct -gt $BasePct) {
@@ -364,11 +367,11 @@ function Handle-GitLine($Txt, [bool]$IsErr, $State, [bool]$LiveLog, $BasePct, $M
             }
         } else {
             [void]$State.Err.Add($Txt)
-            if ($LiveLog) { Write-Log "  > $Txt" "DarkGray" }
+            if ($LiveLog) { Write-Log "  > $Txt" "DarkGray" -NoDoEvents }
         }
     } else {
         [void]$State.Out.Add($Txt)
-        if ($LiveLog) { Write-Log "  > $Txt" "DarkGray" }
+        if ($LiveLog) { Write-Log "  > $Txt" "DarkGray" -NoDoEvents }
     }
 }
 
@@ -415,17 +418,23 @@ function Run-Git($Arguments, [switch]$LiveLog, $BasePct = -1, $MaxPct = -1) {
     }
     $outLine = New-Object System.Text.StringBuilder
     $errLine = New-Object System.Text.StringBuilder
-    $outBuf = New-Object char[] 256
-    $errBuf = New-Object char[] 256
+    $outBuf = New-Object char[] 4096
+    $errBuf = New-Object char[] 4096
 
     $outTask = $p.StandardOutput.ReadAsync($outBuf, 0, $outBuf.Length)
     $errTask = $p.StandardError.ReadAsync($errBuf, 0, $errBuf.Length)
     $outDone = $false
     $errDone = $false
+    $uiWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastUiMs = 0L
 
     # Laeuft, bis beide Streams das Ende erreicht haben - so geht keine Ausgabe verloren
     while (-not ($outDone -and $errDone)) {
-        if (-not $outDone -and $outTask.IsCompleted) {
+        $didWork = $false
+        $burst = 0
+        while (-not $outDone -and $outTask.IsCompleted -and $burst -lt 16) {
+            $didWork = $true
+            $burst++
             $count = $outTask.Result
             if ($count -le 0) {
                 $outDone = $true
@@ -435,7 +444,10 @@ function Run-Git($Arguments, [switch]$LiveLog, $BasePct = -1, $MaxPct = -1) {
                 $outTask = $p.StandardOutput.ReadAsync($outBuf, 0, $outBuf.Length)
             }
         }
-        if (-not $errDone -and $errTask.IsCompleted) {
+        $burst = 0
+        while (-not $errDone -and $errTask.IsCompleted -and $burst -lt 16) {
+            $didWork = $true
+            $burst++
             $count = $errTask.Result
             if ($count -le 0) {
                 $errDone = $true
@@ -445,8 +457,14 @@ function Run-Git($Arguments, [switch]$LiveLog, $BasePct = -1, $MaxPct = -1) {
                 $errTask = $p.StandardError.ReadAsync($errBuf, 0, $errBuf.Length)
             }
         }
-        [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 10
+        $elapsedMs = $uiWatch.ElapsedMilliseconds
+        if (-not $didWork -or (($elapsedMs - $lastUiMs) -ge 40)) {
+            [System.Windows.Forms.Application]::DoEvents()
+            $lastUiMs = $elapsedMs
+        }
+        if (-not $didWork) {
+            Start-Sleep -Milliseconds 10
+        }
     }
 
     $p.WaitForExit()
@@ -467,7 +485,7 @@ function Get-GitMsg($Res) {
 # Fuegt alles hinzu und committet nur, wenn es wirklich etwas zu committen gibt.
 # Fehler (z.B. fehlende Git-Identitaet) werden dadurch nicht mehr als "keine Aenderungen" verschluckt.
 function Save-LocalState($Message) {
-    $res = Run-Git "add -v ." -LiveLog
+    $res = Run-Git "add -v -A" -LiveLog
     if ($res.Code -ne 0) { return @{ Ok = $false; Committed = $false; Msg = (Get-GitMsg $res) } }
 
     $st = Run-Git "status --porcelain"
@@ -505,10 +523,10 @@ function New-SnapshotCommit($TreeSpec, $Parent, $Message) {
 
 # Prueft, ob in MEGA ein Stand liegt, den dieser PC nicht kennt (anderer Rechner war zwischenzeitlich aktiv).
 # Gibt $true zurueck, wenn weitergemacht werden darf.
-function Confirm-RemoteUpdate($Password) {
+function Confirm-RemoteUpdate($Password, [switch]$AllowOverwriteOnError) {
     $quelle = $null
-    if (Test-Path $UPDATE_DATEI) { $quelle = $UPDATE_DATEI }
-    elseif (Test-Path $BASE_DATEI) { $quelle = $BASE_DATEI }
+    if (Test-Path -LiteralPath $UPDATE_DATEI) { $quelle = $UPDATE_DATEI }
+    elseif (Test-Path -LiteralPath $BASE_DATEI) { $quelle = $BASE_DATEI }
     if (-not $quelle) { return $true }
 
     Write-Log "Pruefe, ob in MEGA ein unbekannter Stand liegt..."
@@ -523,7 +541,10 @@ function Confirm-RemoteUpdate($Password) {
         }
         return (Confirm-Box ("In MEGA liegt ein Stand, den dieser PC nicht kennt (vermutlich von einem anderen Rechner)." + $NL + $NL + "Wenn du jetzt fortfaehrst, geht dieser Stand in MEGA verloren. Empfohlen: erst 'Stand abrufen'." + $NL + $NL + "Trotzdem ueberschreiben?") "MEGA-Stand unbekannt")
     } catch {
-        return (Confirm-Box ("Der vorhandene Stand in MEGA konnte nicht geprueft werden:" + $NL + $_.Exception.Message + $NL + $NL + "Trotzdem ueberschreiben?") "MEGA-Stand nicht pruefbar")
+        if (-not $AllowOverwriteOnError) {
+            throw
+        }
+        return (Confirm-Box ("Der vorhandene Stand in MEGA konnte nicht geprueft werden:" + $NL + $_.Exception.Message + $NL + $NL + "Bei einem Tippfehler im Passwort bitte 'Nein' waehlen!" + $NL + "Trotzdem mit dem neuen Basis-Bundle ueberschreiben?") "MEGA-Stand nicht pruefbar")
     } finally {
         Remove-TempFiles @($tempRemote)
     }
@@ -531,7 +552,7 @@ function Confirm-RemoteUpdate($Password) {
 
 # Entschluesselt das Basis-Bundle und holt es per fetch (FETCH_HEAD). Gibt den Commit-Hash zurueck oder $null.
 function Fetch-BaseBundle($Password, $TempPath, $StartPct, $EndPct) {
-    if (-not (Test-Path $BASE_DATEI)) {
+    if (-not (Test-Path -LiteralPath $BASE_DATEI)) {
         Fail "FEHLER: Basis-Bundle nicht gefunden!" "Abgebrochen (Basis fehlt)"
         return $null
     }
@@ -566,8 +587,8 @@ function Do-Upload {
     Set-Progress 5 "Pruefe Umgebung..."
     Write-Log "--- Starte verschluesselten Upload ---" "Cyan"
 
-    if (-not (Test-Path $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
-    if (-not (Test-Path $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
     $baseSha = Get-Sha $ANKER
     if (-not $baseSha) { Fail "FEHLER: Kein '$ANKER' Anker gefunden! Bitte einmal 'Neues Basis-Bundle' erstellen."; return }
 
@@ -636,16 +657,16 @@ function Do-Download {
     Set-Progress 5 "Pruefe lokale Git-Datenbank..."
     Write-Log "--- Starte entschluesselten Abruf ---" "Cyan"
 
-    if (-not (Test-Path $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
-    if (-not (Test-Path $BASE_DATEI) -and -not (Test-Path $UPDATE_DATEI)) {
+    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $BASE_DATEI) -and -not (Test-Path -LiteralPath $UPDATE_DATEI)) {
         Fail "FEHLER: Weder Basis- noch Update-Bundle gefunden!" "Abgebrochen (Keine Dateien)"
         return
     }
-    if (-not (Test-Path $env:GIT_WORK_TREE)) {
+    if (-not (Test-Path -LiteralPath $env:GIT_WORK_TREE)) {
         New-Item -ItemType Directory -Path $env:GIT_WORK_TREE -Force | Out-Null
     }
 
-    if (-not (Test-Path (Join-Path $env:GIT_DIR "HEAD"))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $env:GIT_DIR "HEAD"))) {
         Write-Log "Erstelle neue Git-Datenbank unter $env:GIT_DIR..."
         New-Item -ItemType Directory -Path $env:GIT_DIR -Force | Out-Null
         $res = Run-Git "init"
@@ -673,7 +694,7 @@ function Do-Download {
     $tempUpd = "$env:TEMP\Wow-Update-dec.bundle"
     try {
         $baseSha = $null
-        $mitUpdate = Test-Path $UPDATE_DATEI
+        $mitUpdate = Test-Path -LiteralPath $UPDATE_DATEI
 
         if ($mitUpdate) {
             Set-Progress 15 "Entschluessle Update-Bundle..."
@@ -767,8 +788,8 @@ function Do-NewBase {
     Set-Progress 5 "Pruefe Datenbank..."
     Write-Log "--- Erstelle verschluesseltes Basis-Bundle ---" "Cyan"
 
-    if (-not (Test-Path $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
-    if (-not (Test-Path $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
 
     Set-Progress 10 "[1/4] Sichere letzte Aenderungen..."
     Write-Log "[1/4] Sichere letzte Aenderungen..."
@@ -778,7 +799,7 @@ function Do-NewBase {
     if (-not (Get-Sha "HEAD^{tree}")) { Fail "FEHLER: Das Repository enthaelt noch keine Commits."; return }
 
     Set-Progress 20 "Pruefe MEGA-Stand..."
-    if (-not (Confirm-RemoteUpdate $pw)) {
+    if (-not (Confirm-RemoteUpdate $pw -AllowOverwriteOnError)) {
         Write-Log "Abgebrochen. Bitte zuerst 'Stand abrufen' ausfuehren." "Yellow"
         Set-Progress 0 "Abgebrochen (MEGA-Stand unbekannt)"
         return
@@ -814,7 +835,7 @@ function Do-NewBase {
         Remove-TempFiles @($tempBundle, $tempEnc)
     }
 
-    if (Test-Path $UPDATE_DATEI) { Remove-Item -LiteralPath $UPDATE_DATEI -Force }
+    if (Test-Path -LiteralPath $UPDATE_DATEI) { Remove-Item -LiteralPath $UPDATE_DATEI -Force }
     $t = Run-Git "tag -f $ANKER $baseSha"
     if ($t.Code -ne 0) {
         Fail ("FEHLER: Anker '$ANKER' konnte nicht gesetzt werden: " + (Get-GitMsg $t) + $NL + "Bitte manuell ausfuehren: git tag -f $ANKER $baseSha") "Fehler beim Setzen des Ankers"
@@ -837,8 +858,8 @@ function Check-PasswordAndSave() {
     }
     if ($chkSavePass.Checked) {
         Save-LocalPassword $pw
-    } elseif (Test-Path $KEY_CACHE) {
-        Remove-Item $KEY_CACHE -Force
+    } elseif (Test-Path -LiteralPath $KEY_CACHE) {
+        Remove-Item -LiteralPath $KEY_CACHE -Force
     }
     return $true
 }

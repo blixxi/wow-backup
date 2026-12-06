@@ -143,13 +143,14 @@ function Update-GitStatus {
         return
     }
 
+    $script:GitLocalVer = $localVer
     $lblGitStatus.Text = "Installiert: $localVer (Pruefe Update...)"
     $lblGitStatus.ForeColor = [System.Drawing.Color]::Cyan
     $txtGitUrl.Visible = $false
     $btnCopyUrl.Visible = $false
 
-    $ps = [PowerShell]::Create()
-    [void]$ps.AddScript({
+    $script:GitCheckPs = [PowerShell]::Create()
+    [void]$script:GitCheckPs.AddScript({
         try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -TimeoutSec 3 -Headers @{ "User-Agent" = "WoW-Backup-Config" }
@@ -159,40 +160,45 @@ function Update-GitStatus {
         } catch { }
         return $null
     })
-    $handle = $ps.BeginInvoke()
+    $script:GitCheckHandle = $script:GitCheckPs.BeginInvoke()
 
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 150
-    $timer.Add_Tick({
-        if (-not $handle.IsCompleted) { return }
-        $timer.Stop()
-        $timer.Dispose()
+    $script:GitCheckTimer = New-Object System.Windows.Forms.Timer
+    $script:GitCheckTimer.Interval = 150
+    $script:GitCheckTimer.Add_Tick({
+        if (-not $script:GitCheckHandle -or -not $script:GitCheckHandle.IsCompleted) { return }
+        $script:GitCheckTimer.Stop()
+        $script:GitCheckTimer.Dispose()
+        $script:GitCheckTimer = $null
         $latestVer = $null
         try {
-            $res = $ps.EndInvoke($handle)
+            $res = $script:GitCheckPs.EndInvoke($script:GitCheckHandle)
             if ($res -and $res.Count -gt 0 -and $res[0]) {
                 $latestVer = [version]$res[0]
             }
         } catch { } finally {
-            $ps.Dispose()
+            if ($script:GitCheckPs) {
+                $script:GitCheckPs.Dispose()
+                $script:GitCheckPs = $null
+            }
+            $script:GitCheckHandle = $null
         }
 
         if ($latestVer) {
-            if ($localVer -ge $latestVer) {
-                $lblGitStatus.Text = "Installiert: $localVer (Aktuell)"
+            if ($script:GitLocalVer -ge $latestVer) {
+                $lblGitStatus.Text = "Installiert: $($script:GitLocalVer) (Aktuell)"
                 $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
             } else {
-                $lblGitStatus.Text = "Installiert: $localVer (Update verfuegbar: $latestVer)"
+                $lblGitStatus.Text = "Installiert: $($script:GitLocalVer) (Update verfuegbar: $latestVer)"
                 $lblGitStatus.ForeColor = [System.Drawing.Color]::Yellow
                 $txtGitUrl.Visible = $true
                 $btnCopyUrl.Visible = $true
             }
         } else {
-            $lblGitStatus.Text = "Installiert: $localVer (Online-Pruefung nicht moeglich)"
+            $lblGitStatus.Text = "Installiert: $($script:GitLocalVer) (Online-Pruefung nicht moeglich)"
             $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
         }
     })
-    $timer.Start()
+    $script:GitCheckTimer.Start()
 }
 
 $btnGitDir.Add_Click({ Select-FolderInto $txtGitDir "Ordner fuer die lokale Git-Datenbank waehlen" })
@@ -308,6 +314,18 @@ $btnSave.Add_Click({
 })
 
 $btnClose.Add_Click({ $form.Close() })
+
+$form.Add_FormClosing({
+    if ($script:GitCheckTimer) {
+        $script:GitCheckTimer.Stop()
+        $script:GitCheckTimer.Dispose()
+        $script:GitCheckTimer = $null
+    }
+    if ($script:GitCheckPs) {
+        $script:GitCheckPs.Dispose()
+        $script:GitCheckPs = $null
+    }
+})
 
 Update-GitStatus
 [void]$form.ShowDialog()

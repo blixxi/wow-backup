@@ -220,6 +220,28 @@ $btnSave.Add_Click({
         }
         $json = $cfg | ConvertTo-Json -Depth 3
         [System.IO.File]::WriteAllText($targetPath, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+
+        $gitDirPath = [Environment]::ExpandEnvironmentVariables($cfg.GitDir)
+        $workTreePath = [Environment]::ExpandEnvironmentVariables($cfg.WorkTree)
+        if ((Get-Command git.exe -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath (Join-Path $gitDirPath "HEAD"))) {
+            $ans = [System.Windows.Forms.MessageBox]::Show(
+                "In '$gitDirPath' wurde noch kein Git-Repository gefunden.`n`nSoll das Repository jetzt direkt angelegt werden?",
+                "Git-Repository initialisieren?",
+                [System.Windows.Forms.MessageBoxButtons]::YesNo,
+                [System.Windows.Forms.MessageBoxIcon]::Question)
+            if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) {
+                if (-not (Test-Path -LiteralPath $gitDirPath)) { New-Item -ItemType Directory -Path $gitDirPath -Force | Out-Null }
+                if (-not (Test-Path -LiteralPath $workTreePath)) { New-Item -ItemType Directory -Path $workTreePath -Force | Out-Null }
+                $env:GIT_DIR = $gitDirPath
+                $env:GIT_WORK_TREE = $workTreePath
+                $initOut = (& git.exe init 2>&1) -join "`n"
+                if ($LASTEXITCODE -ne 0) {
+                    throw "git init fehlgeschlagen: $initOut"
+                }
+                & git.exe symbolic-ref HEAD ("refs/heads/" + $cfg.Branch) 2>$null
+            }
+        }
+
         [void][System.Windows.Forms.MessageBox]::Show(
             "Konfiguration gespeichert:`n$targetPath`n`nDu kannst sie jetzt direkt in WOW-Backup-Gui.ps1 auswaehlen.",
             "Gespeichert",

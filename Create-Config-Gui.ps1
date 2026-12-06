@@ -7,7 +7,7 @@ $SCRIPT_DIR = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "WoW-Backup - Konfiguration erstellen"
-$form.Size = New-Object System.Drawing.Size(580, 390)
+$form.Size = New-Object System.Drawing.Size(580, 460)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -87,8 +87,17 @@ $txtKeyCache = New-DarkTextBox "%APPDATA%\WoWBackup-Key.dat" 165 201 385
 [void](New-DarkLabel "Git-Branch:" 20 240)
 $txtBranch = New-DarkTextBox "master" 165 237 120
 
+[void](New-DarkLabel "Git-Status:" 20 276)
+$lblGitStatus = New-DarkLabel "Pruefe Git..." 165 276 385
+$lblGitStatus.ForeColor = [System.Drawing.Color]::Cyan
+
+[void](New-DarkLabel "Git-Download:" 20 310)
+$txtGitUrl = New-DarkTextBox "https://git-scm.com/download/win" 165 307 295
+$txtGitUrl.ReadOnly = $true
+$btnCopyUrl = New-BrowseButton 465 306 "Kopieren"
+
 $btnSave = New-Object System.Windows.Forms.Button
-$btnSave.Location = New-Object System.Drawing.Point(165, 290)
+$btnSave.Location = New-Object System.Drawing.Point(165, 355)
 $btnSave.Size = New-Object System.Drawing.Size(210, 40)
 $btnSave.Text = "Konfiguration speichern"
 $btnSave.BackColor = [System.Drawing.Color]::FromArgb(16, 137, 62)
@@ -97,13 +106,68 @@ $btnSave.FlatStyle = "Flat"
 $form.Controls.Add($btnSave)
 
 $btnClose = New-Object System.Windows.Forms.Button
-$btnClose.Location = New-Object System.Drawing.Point(385, 290)
+$btnClose.Location = New-Object System.Drawing.Point(385, 355)
 $btnClose.Size = New-Object System.Drawing.Size(165, 40)
 $btnClose.Text = "Schliessen"
 $btnClose.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
 $btnClose.ForeColor = [System.Drawing.Color]::White
 $btnClose.FlatStyle = "Flat"
 $form.Controls.Add($btnClose)
+
+$btnCopyUrl.Add_Click({
+    [System.Windows.Forms.Clipboard]::SetText($txtGitUrl.Text)
+    $btnCopyUrl.Text = "Kopiert!"
+})
+
+function Update-GitStatus {
+    $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+    if (-not $gitCmd) {
+        $lblGitStatus.Text = "Nicht installiert! Bitte Git herunterladen:"
+        $lblGitStatus.ForeColor = [System.Drawing.Color]::Red
+        $txtGitUrl.Visible = $true
+        $btnCopyUrl.Visible = $true
+        return
+    }
+
+    $rawVer = (& git.exe --version 2>$null) -join ""
+    $localVer = $null
+    if ($rawVer -match '(\d+\.\d+\.\d+)') {
+        $localVer = [version]$matches[1]
+    }
+
+    $latestVer = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -TimeoutSec 3 -Headers @{ "User-Agent" = "WoW-Backup-Config" }
+        if ($rel.tag_name -match 'v?(\d+\.\d+\.\d+)') {
+            $latestVer = [version]$matches[1]
+        }
+    } catch { }
+
+    if ($localVer -and $latestVer) {
+        if ($localVer -ge $latestVer) {
+            $lblGitStatus.Text = "Installiert: $localVer (Aktuell)"
+            $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
+            $txtGitUrl.Visible = $false
+            $btnCopyUrl.Visible = $false
+        } else {
+            $lblGitStatus.Text = "Installiert: $localVer (Update verfuegbar: $latestVer)"
+            $lblGitStatus.ForeColor = [System.Drawing.Color]::Yellow
+            $txtGitUrl.Visible = $true
+            $btnCopyUrl.Visible = $true
+        }
+    } elseif ($localVer) {
+        $lblGitStatus.Text = "Installiert: $localVer (Online-Pruefung nicht moeglich)"
+        $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
+        $txtGitUrl.Visible = $false
+        $btnCopyUrl.Visible = $false
+    } else {
+        $lblGitStatus.Text = "Installiert ($rawVer)"
+        $lblGitStatus.ForeColor = [System.Drawing.Color]::LightGreen
+        $txtGitUrl.Visible = $false
+        $btnCopyUrl.Visible = $false
+    }
+}
 
 $btnGitDir.Add_Click({ Select-FolderInto $txtGitDir "Ordner fuer die lokale Git-Datenbank waehlen" })
 $btnWorkTree.Add_Click({ Select-FolderInto $txtWorkTree "World of Warcraft (_retail_) Ordner waehlen" })
@@ -172,4 +236,5 @@ $btnSave.Add_Click({
 
 $btnClose.Add_Click({ $form.Close() })
 
+Update-GitStatus
 [void]$form.ShowDialog()

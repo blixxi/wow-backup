@@ -1,0 +1,10 @@
+{
+  "Name": "Live (Beispiel)",
+  "GitDir": "D:\\Git-DB\\WOW-retail",
+  "WorkTree": "C:\\World of Warcraft\\_retail_",
+  "MegaFolder": "E:\\Mega-Git",
+  "BaseFileName": "Wow-Base.bundle.enc",
+  "UpdateFileName": "Wow-Update.bundle.enc",
+  "KeyCachePath": "%APPDATA%\\WoWBackup-Key.dat",
+  "Branch": "master"
+}

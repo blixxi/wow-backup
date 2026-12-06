@@ -1,0 +1,14 @@
+# Live-Konfiguration (enthaelt lokale Systempfade)
+config.live.json
+config.json
+config.local.json
+
+# Testdaten und temporaere Test-Artefakte
+testdata/
+
+# Lokale Schluessel-, Bundle- und Temp-Dateien
+*.dat
+*.tmp
+*.chk
+*.bundle
+*.bundle.enc

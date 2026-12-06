@@ -11,14 +11,15 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Security
 
-$env:GIT_DIR = "D:\Git-DB\WOW-retail"
-$env:GIT_WORK_TREE = "C:\World of Warcraft\_retail_"
-$MEGA_ORDNER = "E:\Mega-Git"
-$BASE_DATEI = "$MEGA_ORDNER\Wow-Base.bundle.enc"
-$UPDATE_DATEI = "$MEGA_ORDNER\Wow-Update.bundle.enc"
-$KEY_CACHE = "$env:APPDATA\WoWBackup-Key.dat"
-
+$SCRIPT_DIR = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$env:GIT_DIR = ""
+$env:GIT_WORK_TREE = ""
+$MEGA_ORDNER = ""
+$BASE_DATEI = ""
+$UPDATE_DATEI = ""
+$KEY_CACHE = ""
 $BRANCH = "master"
+
 $ANKER = "base-sync"
 $STATE_REF = "refs/sync/state"   # Ref im Bundle (Snapshot-Commit)
 $MEGA_REF = "refs/sync/mega"     # zuletzt gesehener/geschriebener MEGA-Stand dieses PCs
@@ -27,10 +28,14 @@ $KDF_ITERATIONS = 600000
 $CHUNK = 1048576
 $PACK_OPTS = "-c pack.compression=9 -c pack.window=250 -c pack.depth=250 -c pack.windowMemory=512m"
 $script:Busy = $false
+$script:ConfigPath = ""
+$script:ConfigLoaded = $false
+$script:GitAvailable = $false
+$script:SuppressConfigEvent = $false
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "WoW-Addon Git-Backup (AES-256)"
-$form.Size = New-Object System.Drawing.Size(560, 520)
+$form.Size = New-Object System.Drawing.Size(560, 556)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -59,11 +64,14 @@ function Set-Progress($Percent, $StatusText) {
 }
 
 function Set-ButtonsState($Enabled) {
-    $btnUpload.Enabled = $Enabled
-    $btnDownload.Enabled = $Enabled
-    $btnBase.Enabled = $Enabled
-    $txtPass.Enabled = $Enabled
-    $chkSavePass.Enabled = $Enabled
+    $canRun = $Enabled -and $script:GitAvailable -and $script:ConfigLoaded
+    $btnUpload.Enabled = $canRun
+    $btnDownload.Enabled = $canRun
+    $btnBase.Enabled = $canRun
+    $txtPass.Enabled = $canRun
+    $chkSavePass.Enabled = $canRun
+    $cmbConfig.Enabled = $Enabled
+    $btnBrowseConfig.Enabled = $Enabled
 }
 
 function Confirm-Box($Text, $Title) {
@@ -80,22 +88,134 @@ function Confirm-Box($Text, $Title) {
 # ---------------------------------------------------------------- Passwort-Cache (DPAPI)
 
 function Save-LocalPassword($PlainPassword) {
+    if (-not $KEY_CACHE) { return }
+    $dir = Split-Path -Parent $KEY_CACHE
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($PlainPassword)
     $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
     [System.IO.File]::WriteAllBytes($KEY_CACHE, $enc)
 }
 
 function Load-LocalPassword() {
-    if (Test-Path -LiteralPath $KEY_CACHE) {
-        try {
+    if (-not $KEY_CACHE) { return "" }
+    try {
+        if (Test-Path -LiteralPath $KEY_CACHE -ErrorAction Stop) {
             $enc = [System.IO.File]::ReadAllBytes($KEY_CACHE)
             $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
             return [System.Text.Encoding]::UTF8.GetString($bytes)
-        } catch {
-            return ""
         }
+    } catch {
+        return ""
     }
     return ""
+}
+
+# ---------------------------------------------------------------- Konfiguration
+
+function Resolve-ConfigPath($RawPath, $BaseDir) {
+    if ([string]::IsNullOrWhiteSpace($RawPath)) { return "" }
+    $expanded = [Environment]::ExpandEnvironmentVariables($RawPath.Trim())
+    if (-not [System.IO.Path]::IsPathRooted($expanded)) {
+        $expanded = Join-Path $BaseDir $expanded
+    }
+    return [System.IO.Path]::GetFullPath($expanded)
+}
+
+function Import-BackupConfig($ConfigFile) {
+    if (-not (Test-Path -LiteralPath $ConfigFile)) {
+        throw "Konfigurationsdatei nicht gefunden: $ConfigFile"
+    }
+    $cfg = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($req in @("GitDir", "WorkTree", "MegaFolder")) {
+        if ([string]::IsNullOrWhiteSpace($cfg.$req)) {
+            throw "Pflichtfeld '$req' fehlt in $ConfigFile"
+        }
+    }
+    $cfgDir = Split-Path -Parent ([System.IO.Path]::GetFullPath($ConfigFile))
+
+    $env:GIT_DIR = Resolve-ConfigPath $cfg.GitDir $cfgDir
+    $env:GIT_WORK_TREE = Resolve-ConfigPath $cfg.WorkTree $cfgDir
+    $script:MEGA_ORDNER = Resolve-ConfigPath $cfg.MegaFolder $cfgDir
+
+    $baseName = if (-not [string]::IsNullOrWhiteSpace($cfg.BaseFileName)) { $cfg.BaseFileName.Trim() } else { "Wow-Base.bundle.enc" }
+    $updName = if (-not [string]::IsNullOrWhiteSpace($cfg.UpdateFileName)) { $cfg.UpdateFileName.Trim() } else { "Wow-Update.bundle.enc" }
+    $script:BASE_DATEI = Join-Path $script:MEGA_ORDNER $baseName
+    $script:UPDATE_DATEI = Join-Path $script:MEGA_ORDNER $updName
+
+    $script:KEY_CACHE = if (-not [string]::IsNullOrWhiteSpace($cfg.KeyCachePath)) {
+        Resolve-ConfigPath $cfg.KeyCachePath $cfgDir
+    } else {
+        Join-Path $env:APPDATA "WoWBackup-Key.dat"
+    }
+    $script:BRANCH = if (-not [string]::IsNullOrWhiteSpace($cfg.Branch)) { $cfg.Branch.Trim() } else { "master" }
+    $script:ConfigPath = [System.IO.Path]::GetFullPath($ConfigFile)
+    $script:ConfigLoaded = $true
+
+    if (-not [string]::IsNullOrWhiteSpace($cfg.Name)) { return $cfg.Name.Trim() }
+    return [System.IO.Path]::GetFileNameWithoutExtension($ConfigFile)
+}
+
+function Get-ConfigEntryLabel($FilePath) {
+    $fileName = [System.IO.Path]::GetFileName($FilePath)
+    try {
+        $cfg = Get-Content -LiteralPath $FilePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not [string]::IsNullOrWhiteSpace($cfg.Name)) {
+            return "$($cfg.Name.Trim()) ($fileName)"
+        }
+    } catch { }
+    return $fileName
+}
+
+function Get-ConfigCandidates() {
+    $files = Get-ChildItem -LiteralPath $SCRIPT_DIR -Filter "config*.json" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne "config.example.json" }
+
+    $priority = @{ "config.live.json" = 0; "config.json" = 1; "config.test.json" = 2 }
+    $sorted = $files | Sort-Object @{ Expression = {
+        if ($priority.ContainsKey($_.Name)) { $priority[$_.Name] } else { 10 }
+    }}, Name
+
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($f in $sorted) {
+        [void]$list.Add([PSCustomObject]@{
+            Label = Get-ConfigEntryLabel $f.FullName
+            Path  = $f.FullName
+        })
+    }
+    return $list
+}
+
+function Apply-SelectedConfig($ConfigFile) {
+    $script:ConfigLoaded = $false
+    try {
+        $displayName = Import-BackupConfig $ConfigFile
+        $form.Text = "WoW-Addon Git-Backup (AES-256) - [$displayName]"
+
+        $savedPw = Load-LocalPassword
+        if ($savedPw.Length -gt 0) {
+            $txtPass.Text = $savedPw
+            $chkSavePass.Checked = $true
+        } else {
+            $txtPass.Text = ""
+            $chkSavePass.Checked = $false
+        }
+
+        Set-ButtonsState $true
+        $lblStatus.Text = "Status: Bereit ($displayName)"
+        Write-Log "Konfiguration aktiv: $displayName ($([System.IO.Path]::GetFileName($ConfigFile)))" "Cyan"
+        Write-Log "  GitDir:     $env:GIT_DIR" "DarkGray"
+        Write-Log "  WorkTree:   $env:GIT_WORK_TREE" "DarkGray"
+        Write-Log "  MegaFolder: $MEGA_ORDNER" "DarkGray"
+    } catch {
+        $form.Text = "WoW-Addon Git-Backup (AES-256)"
+        $txtPass.Text = ""
+        $chkSavePass.Checked = $false
+        Set-ButtonsState $true
+        Write-Log ("FEHLER beim Laden der Konfiguration: " + $_.Exception.Message) "Red"
+        Set-Progress 0 "Konfiguration fehlerhaft"
+    }
 }
 
 # ---------------------------------------------------------------- Verschluesselung
@@ -866,6 +986,11 @@ function Check-PasswordAndSave() {
 
 # Gemeinsamer Rahmen: Passwort pruefen, Buttons sperren, Fehler abfangen, Buttons wieder freigeben
 function Invoke-Action([scriptblock]$Action) {
+    if (-not $script:ConfigLoaded) {
+        Write-Log "FEHLER: Keine gueltige Konfiguration geladen!" "Red"
+        Set-Progress 0 "Abgebrochen (Konfiguration fehlt)"
+        return
+    }
     if (-not (Check-PasswordAndSave)) { return }
     $script:Busy = $true
     Set-ButtonsState $false
@@ -883,15 +1008,41 @@ function Invoke-Action([scriptblock]$Action) {
 
 # ---------------------------------------------------------------- Oberflaeche
 
+$lblConfig = New-Object System.Windows.Forms.Label
+$lblConfig.Location = New-Object System.Drawing.Point(20, 18)
+$lblConfig.Size = New-Object System.Drawing.Size(115, 22)
+$lblConfig.Text = "Konfiguration:"
+$lblConfig.ForeColor = [System.Drawing.Color]::LightGray
+$form.Controls.Add($lblConfig)
+
+$cmbConfig = New-Object System.Windows.Forms.ComboBox
+$cmbConfig.Location = New-Object System.Drawing.Point(135, 15)
+$cmbConfig.Size = New-Object System.Drawing.Size(290, 23)
+$cmbConfig.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+$cmbConfig.DisplayMember = "Label"
+$cmbConfig.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 45)
+$cmbConfig.ForeColor = [System.Drawing.Color]::White
+$cmbConfig.FlatStyle = "Flat"
+$form.Controls.Add($cmbConfig)
+
+$btnBrowseConfig = New-Object System.Windows.Forms.Button
+$btnBrowseConfig.Location = New-Object System.Drawing.Point(435, 14)
+$btnBrowseConfig.Size = New-Object System.Drawing.Size(85, 24)
+$btnBrowseConfig.Text = "Waehlen..."
+$btnBrowseConfig.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+$btnBrowseConfig.ForeColor = [System.Drawing.Color]::White
+$btnBrowseConfig.FlatStyle = "Flat"
+$form.Controls.Add($btnBrowseConfig)
+
 $lblPass = New-Object System.Windows.Forms.Label
-$lblPass.Location = New-Object System.Drawing.Point(20, 18)
+$lblPass.Location = New-Object System.Drawing.Point(20, 54)
 $lblPass.Size = New-Object System.Drawing.Size(115, 22)
 $lblPass.Text = "Backup-Passwort:"
 $lblPass.ForeColor = [System.Drawing.Color]::LightGray
 $form.Controls.Add($lblPass)
 
 $txtPass = New-Object System.Windows.Forms.TextBox
-$txtPass.Location = New-Object System.Drawing.Point(135, 15)
+$txtPass.Location = New-Object System.Drawing.Point(135, 51)
 $txtPass.Size = New-Object System.Drawing.Size(200, 23)
 $txtPass.UseSystemPasswordChar = $true
 $txtPass.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 45)
@@ -899,20 +1050,14 @@ $txtPass.ForeColor = [System.Drawing.Color]::White
 $form.Controls.Add($txtPass)
 
 $chkSavePass = New-Object System.Windows.Forms.CheckBox
-$chkSavePass.Location = New-Object System.Drawing.Point(345, 16)
+$chkSavePass.Location = New-Object System.Drawing.Point(345, 52)
 $chkSavePass.Size = New-Object System.Drawing.Size(185, 22)
 $chkSavePass.Text = "Passwort auf PC merken"
 $chkSavePass.ForeColor = [System.Drawing.Color]::LightGray
 $form.Controls.Add($chkSavePass)
 
-$savedPw = Load-LocalPassword
-if ($savedPw.Length -gt 0) {
-    $txtPass.Text = $savedPw
-    $chkSavePass.Checked = $true
-}
-
 $btnUpload = New-Object System.Windows.Forms.Button
-$btnUpload.Location = New-Object System.Drawing.Point(20, 52)
+$btnUpload.Location = New-Object System.Drawing.Point(20, 88)
 $btnUpload.Size = New-Object System.Drawing.Size(160, 45)
 $btnUpload.Text = "Session sichern (Upload)"
 $btnUpload.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
@@ -920,7 +1065,7 @@ $btnUpload.FlatStyle = "Flat"
 $form.Controls.Add($btnUpload)
 
 $btnDownload = New-Object System.Windows.Forms.Button
-$btnDownload.Location = New-Object System.Drawing.Point(190, 52)
+$btnDownload.Location = New-Object System.Drawing.Point(190, 88)
 $btnDownload.Size = New-Object System.Drawing.Size(160, 45)
 $btnDownload.Text = "Stand abrufen (Download)"
 $btnDownload.BackColor = [System.Drawing.Color]::FromArgb(16, 137, 62)
@@ -928,7 +1073,7 @@ $btnDownload.FlatStyle = "Flat"
 $form.Controls.Add($btnDownload)
 
 $btnBase = New-Object System.Windows.Forms.Button
-$btnBase.Location = New-Object System.Drawing.Point(360, 52)
+$btnBase.Location = New-Object System.Drawing.Point(360, 88)
 $btnBase.Size = New-Object System.Drawing.Size(160, 45)
 $btnBase.Text = "Neues Basis-Bundle"
 $btnBase.BackColor = [System.Drawing.Color]::FromArgb(200, 80, 30)
@@ -936,14 +1081,14 @@ $btnBase.FlatStyle = "Flat"
 $form.Controls.Add($btnBase)
 
 $lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Location = New-Object System.Drawing.Point(20, 110)
+$lblStatus.Location = New-Object System.Drawing.Point(20, 146)
 $lblStatus.Size = New-Object System.Drawing.Size(500, 20)
 $lblStatus.Text = "Status: Bereit"
 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
 $form.Controls.Add($lblStatus)
 
 $progressBar = New-Object System.Windows.Forms.ProgressBar
-$progressBar.Location = New-Object System.Drawing.Point(20, 133)
+$progressBar.Location = New-Object System.Drawing.Point(20, 169)
 $progressBar.Size = New-Object System.Drawing.Size(500, 18)
 $progressBar.Minimum = 0
 $progressBar.Maximum = 100
@@ -951,13 +1096,61 @@ $progressBar.Value = 0
 $form.Controls.Add($progressBar)
 
 $logBox = New-Object System.Windows.Forms.RichTextBox
-$logBox.Location = New-Object System.Drawing.Point(20, 163)
+$logBox.Location = New-Object System.Drawing.Point(20, 199)
 $logBox.Size = New-Object System.Drawing.Size(500, 295)
 $logBox.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 18)
 $logBox.ForeColor = [System.Drawing.Color]::LightGray
 $logBox.Font = New-Object System.Drawing.Font("Consolas", 9.0)
 $logBox.ReadOnly = $true
 $form.Controls.Add($logBox)
+
+$cmbConfig.Add_SelectedIndexChanged({
+    if ($script:SuppressConfigEvent -or $script:Busy) { return }
+    $sel = $cmbConfig.SelectedItem
+    if ($sel -and $sel.Path) {
+        $logBox.Clear()
+        Apply-SelectedConfig $sel.Path
+    }
+})
+
+$btnBrowseConfig.Add_Click({
+    if ($script:Busy) { return }
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = "Konfigurationsdatei auswaehlen"
+    $dlg.Filter = "JSON-Konfiguration (*.json)|*.json"
+    $dlg.InitialDirectory = $SCRIPT_DIR
+    try {
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $chosen = [System.IO.Path]::GetFullPath($dlg.FileName)
+            $existingIdx = -1
+            for ($i = 0; $i -lt $cmbConfig.Items.Count; $i++) {
+                if ($cmbConfig.Items[$i].Path -eq $chosen) {
+                    $existingIdx = $i
+                    break
+                }
+            }
+            $script:SuppressConfigEvent = $true
+            try {
+                if ($existingIdx -ge 0) {
+                    $cmbConfig.SelectedIndex = $existingIdx
+                } else {
+                    $entry = [PSCustomObject]@{
+                        Label = Get-ConfigEntryLabel $chosen
+                        Path  = $chosen
+                    }
+                    $idx = $cmbConfig.Items.Add($entry)
+                    $cmbConfig.SelectedIndex = $idx
+                }
+            } finally {
+                $script:SuppressConfigEvent = $false
+            }
+            $logBox.Clear()
+            Apply-SelectedConfig $chosen
+        }
+    } finally {
+        $dlg.Dispose()
+    }
+})
 
 $btnUpload.Add_Click({ Invoke-Action { Do-Upload } })
 $btnDownload.Add_Click({ Invoke-Action { Do-Download } })
@@ -975,10 +1168,28 @@ $form.Add_FormClosing({
     }
 })
 
-if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+$script:GitAvailable = [bool](Get-Command git.exe -ErrorAction SilentlyContinue)
+$candidates = Get-ConfigCandidates
+$script:SuppressConfigEvent = $true
+try {
+    foreach ($c in $candidates) {
+        [void]$cmbConfig.Items.Add($c)
+    }
+    if ($cmbConfig.Items.Count -gt 0) {
+        $cmbConfig.SelectedIndex = 0
+    }
+} finally {
+    $script:SuppressConfigEvent = $false
+}
+
+if (-not $script:GitAvailable) {
     Write-Log "FEHLER: git.exe wurde nicht im PATH gefunden!" "Red"
-    Set-ButtonsState $false
-} else {
+    Set-ButtonsState $true
+} elseif ($cmbConfig.Items.Count -gt 0) {
+    Apply-SelectedConfig $cmbConfig.SelectedItem.Path
     Write-Log "Bereit. Bitte Passwort pruefen und oben eine Aktion waehlen."
+} else {
+    Set-ButtonsState $true
+    Write-Log "HINWEIS: Keine config*.json gefunden. Bitte config.example.json kopieren oder ueber 'Waehlen...' laden." "Yellow"
 }
 [void]$form.ShowDialog()

@@ -1,6 +1,6 @@
 # WoW-Addon Git-Backup (AES-256-CBC + HMAC-SHA256)
 #
-# In MEGA liegen nur Snapshots (kein Verlauf):
+# In Google Drive liegen nur Snapshots (kein Verlauf):
 #  - Basis-Bundle:  kompletter Stand als ein Commit
 #  - Update-Bundle: aktueller Stand, enthaelt nur den Unterschied zur Basis (waechst nicht mit jeder Session)
 # Die Git-Historie liegt lokal auf jedem PC (ein Commit pro Upload bzw. Abruf).
@@ -22,7 +22,7 @@ $BRANCH = "master"
 
 $ANKER = "base-sync"
 $STATE_REF = "refs/sync/state"   # Ref im Bundle (Snapshot-Commit)
-$MEGA_REF = "refs/sync/mega"     # zuletzt gesehener/geschriebener MEGA-Stand dieses PCs
+$MEGA_REF = "refs/sync/mega"     # zuletzt gesehener/geschriebener Google-Drive-Stand dieses PCs
 $MAGIC = "WBK2"
 $KDF_ITERATIONS = 600000
 $CHUNK = 1048576

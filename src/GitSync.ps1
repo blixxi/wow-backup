@@ -165,7 +165,7 @@ function New-SnapshotCommit($TreeSpec, $Parent, $Message) {
     return $res.Out
 }
 
-# Prueft, ob in MEGA ein Stand liegt, den dieser PC nicht kennt (anderer Rechner war zwischenzeitlich aktiv).
+# Prueft, ob in Google Drive ein Stand liegt, den dieser PC nicht kennt (anderer Rechner war zwischenzeitlich aktiv).
 # Gibt $true zurueck, wenn weitergemacht werden darf.
 function Confirm-RemoteUpdate($Password, [switch]$AllowOverwriteOnError) {
     $quelle = $null
@@ -173,7 +173,7 @@ function Confirm-RemoteUpdate($Password, [switch]$AllowOverwriteOnError) {
     elseif (Test-Path -LiteralPath $BASE_DATEI) { $quelle = $BASE_DATEI }
     if (-not $quelle) { return $true }
 
-    Write-Log "Pruefe, ob in MEGA ein unbekannter Stand liegt..."
+    Write-Log "Pruefe, ob in Google Drive ein unbekannter Stand liegt..."
     $tempRemote = "$env:TEMP\Wow-remote-check.bundle"
     try {
         Unprotect-BundleFile $quelle $tempRemote $Password
@@ -183,12 +183,12 @@ function Confirm-RemoteUpdate($Password, [switch]$AllowOverwriteOnError) {
         if ($heads.Code -eq 0 -and $heads.Out -match $pattern) {
             if ($mark -and $mark -eq $matches[1]) { return $true }
         }
-        return (Confirm-Box ("In MEGA liegt ein Stand, den dieser PC nicht kennt (vermutlich von einem anderen Rechner)." + $NL + $NL + "Wenn du jetzt fortfaehrst, geht dieser Stand in MEGA verloren. Empfohlen: erst 'Stand abrufen'." + $NL + $NL + "Trotzdem ueberschreiben?") "MEGA-Stand unbekannt")
+        return (Confirm-Box ("In Google Drive liegt ein Stand, den dieser PC nicht kennt (vermutlich von einem anderen Rechner)." + $NL + $NL + "Wenn du jetzt fortfaehrst, geht dieser Stand in Google Drive verloren. Empfohlen: erst 'Stand abrufen'." + $NL + $NL + "Trotzdem ueberschreiben?") "Google-Drive-Stand unbekannt")
     } catch {
         if (-not $AllowOverwriteOnError) {
             throw
         }
-        return (Confirm-Box ("Der vorhandene Stand in MEGA konnte nicht geprueft werden:" + $NL + $_.Exception.Message + $NL + $NL + "Bei einem Tippfehler im Passwort bitte 'Nein' waehlen!" + $NL + "Trotzdem mit dem neuen Basis-Bundle ueberschreiben?") "MEGA-Stand nicht pruefbar")
+        return (Confirm-Box ("Der vorhandene Stand in Google Drive konnte nicht geprueft werden:" + $NL + $_.Exception.Message + $NL + $NL + "Bei einem Tippfehler im Passwort bitte 'Nein' waehlen!" + $NL + "Trotzdem mit dem neuen Basis-Bundle ueberschreiben?") "Google-Drive-Stand nicht pruefbar")
     } finally {
         Remove-TempFiles @($tempRemote)
     }
@@ -220,11 +220,11 @@ function Get-SizeText($Path) {
 
 # ---------------------------------------------------------------- Aktionen
 #
-# Prinzip: In MEGA liegen nur Snapshots (kein Verlauf):
+# Prinzip: In Google Drive liegen nur Snapshots (kein Verlauf):
 #   Basis-Bundle  = ein Commit mit dem kompletten Stand
 #   Update-Bundle = ein Commit mit dem aktuellen Stand, Elternteil = Basis (enthaelt nur den Unterschied zur Basis)
 # Die Git-Historie liegt lokal auf jedem PC (ein Commit pro Upload bzw. Abruf).
-# $MEGA_REF merkt sich, welchen MEGA-Stand dieser PC zuletzt gesehen oder geschrieben hat.
+# $MEGA_REF merkt sich, welchen Google-Drive-Stand dieser PC zuletzt gesehen oder geschrieben hat.
 
 function Do-Upload {
     $pw = $txtPass.Text
@@ -232,7 +232,7 @@ function Do-Upload {
     Write-Log "--- Starte verschluesselten Upload ---" "Cyan"
 
     if (-not (Test-Path -LiteralPath $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
-    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: Google-Drive-Ordner $MEGA_ORDNER nicht gefunden!"; return }
     $baseSha = Get-Sha $ANKER
     if (-not $baseSha) { Fail "FEHLER: Kein '$ANKER' Anker gefunden! Bitte einmal 'Neues Basis-Bundle' erstellen."; return }
 
@@ -247,16 +247,16 @@ function Do-Upload {
     if (-not $localTree) { Fail "FEHLER: Das Repository enthaelt noch keine Commits."; return }
     $syncTree = Get-Sha "${MEGA_REF}^{tree}"
     if ($syncTree -and $syncTree -eq $localTree) {
-        Write-Log "Keine Aenderungen seit dem letzten Sync mit MEGA." "LightGreen"
+        Write-Log "Keine Aenderungen seit dem letzten Sync mit Google Drive." "LightGreen"
         Set-Progress 100 "Fertig (Keine Aenderungen)"
         return
     }
 
-    Set-Progress 40 "[2/4] Pruefe MEGA-Stand..."
-    Write-Log "[2/4] Pruefe MEGA-Stand..."
+    Set-Progress 40 "[2/4] Pruefe Google-Drive-Stand..."
+    Write-Log "[2/4] Pruefe Google-Drive-Stand..."
     if (-not (Confirm-RemoteUpdate $pw)) {
         Write-Log "Upload abgebrochen. Bitte zuerst 'Stand abrufen' ausfuehren." "Yellow"
-        Set-Progress 0 "Abgebrochen (MEGA-Stand unbekannt)"
+        Set-Progress 0 "Abgebrochen (Google-Drive-Stand unbekannt)"
         return
     }
 
@@ -281,7 +281,7 @@ function Do-Upload {
         Set-Progress 94 "Pruefe verschluesselte Datei..."
         Write-Log "Pruefe verschluesselte Datei (Entschluesselungstest)..."
         if (-not (Test-Roundtrip $tempBundle $tempEnc $pw)) {
-            Fail "FEHLER: Entschluesselungstest fehlgeschlagen - MEGA-Datei wurde NICHT ueberschrieben." "Abgebrochen (Pruefung fehlgeschlagen)"
+            Fail "FEHLER: Entschluesselungstest fehlgeschlagen - Google-Drive-Datei wurde NICHT ueberschrieben." "Abgebrochen (Pruefung fehlgeschlagen)"
             return
         }
         Move-Item -LiteralPath $tempEnc -Destination $UPDATE_DATEI -Force
@@ -301,7 +301,7 @@ function Do-Download {
     Set-Progress 5 "Pruefe lokale Git-Datenbank..."
     Write-Log "--- Starte entschluesselten Abruf ---" "Cyan"
 
-    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: Google-Drive-Ordner $MEGA_ORDNER nicht gefunden!"; return }
     if (-not (Test-Path -LiteralPath $BASE_DATEI) -and -not (Test-Path -LiteralPath $UPDATE_DATEI)) {
         Fail "FEHLER: Weder Basis- noch Update-Bundle gefunden!" "Abgebrochen (Keine Dateien)"
         return
@@ -371,13 +371,13 @@ function Do-Download {
         $localTree = $null
         if ($hasCommits) { $localTree = Get-Sha "HEAD^{tree}" }
 
-        # MEGA hat sich seit dem letzten Sync dieses PCs nicht veraendert
+        # Google Drive hat sich seit dem letzten Sync dieses PCs nicht veraendert
         if ($markSha -and $markSha -eq $newSha) {
             if ($localTree -and $localTree -eq $newTree) {
                 Write-Log "Dieser PC ist bereits auf dem aktuellen Stand." "LightGreen"
                 Set-Progress 100 "Fertig! (Bereits aktuell)"
             } else {
-                Write-Log "In MEGA liegt kein neuerer Stand. Dieser PC hat Aenderungen, die noch nicht hochgeladen sind - es wurde nichts veraendert." "Yellow"
+                Write-Log "In Google Drive liegt kein neuerer Stand. Dieser PC hat Aenderungen, die noch nicht hochgeladen sind - es wurde nichts veraendert." "Yellow"
                 Set-Progress 100 "Fertig (nichts zu laden)"
             }
             return
@@ -388,8 +388,8 @@ function Do-Download {
             $markTree = $null
             if ($markSha) { $markTree = Get-Sha "${markSha}^{tree}" }
             if (-not ($markTree -and $markTree -eq $localTree)) {
-                $frage = "Auf diesem PC gibt es Aenderungen, die NICHT nach MEGA hochgeladen wurden (z.B. Session nicht gesichert)." + $NL + $NL +
-                         "Ja = MEGA-Stand uebernehmen. Der lokale Stand bleibt in der Git-Historie erhalten (Commit davor)." + $NL +
+                $frage = "Auf diesem PC gibt es Aenderungen, die NICHT nach Google Drive hochgeladen wurden (z.B. Session nicht gesichert)." + $NL + $NL +
+                         "Ja = Google-Drive-Stand uebernehmen. Der lokale Stand bleibt in der Git-Historie erhalten (Commit davor)." + $NL +
                          "Nein = Abbrechen (nichts wird veraendert)."
                 if (-not (Confirm-Box $frage "Lokaler Stand weicht ab")) {
                     Write-Log "Abruf abgebrochen. Der lokale Stand bleibt unveraendert (als Commit gesichert)." "Yellow"
@@ -404,12 +404,12 @@ function Do-Download {
             Write-Log "Wende Stand an..."
             $parent = $null
             if ($hasCommits) { $parent = "HEAD" }
-            $c = New-SnapshotCommit "FETCH_HEAD^{tree}" $parent "Sync von MEGA am $datum"
+            $c = New-SnapshotCommit "FETCH_HEAD^{tree}" $parent "Sync von Google Drive am $datum"
             if (-not $c) { Fail "FEHLER: Commit konnte nicht erstellt werden."; return }
             $res = Run-Git "reset --hard $c" -LiveLog
             if ($res.Code -ne 0) { Fail ("FEHLER beim Reset: " + (Get-GitMsg $res)); return }
         } else {
-            Write-Log "Die Dateien sind bereits identisch mit dem MEGA-Stand."
+            Write-Log "Die Dateien sind bereits identisch mit dem Google-Drive-Stand."
         }
 
         [void](Run-Git "update-ref $MEGA_REF $newSha")
@@ -418,7 +418,7 @@ function Do-Download {
             if ($t.Code -ne 0) { Write-Log ("WARNUNG: Anker '$ANKER' konnte nicht gesetzt werden: " + (Get-GitMsg $t)) "Yellow" }
         }
 
-        Write-Log "ERFOLG: Stand aus MEGA geladen!" "LightGreen"
+        Write-Log "ERFOLG: Stand aus Google Drive geladen!" "LightGreen"
         Set-Progress 100 "Fertig! (Stand aktuell)"
     } finally {
         Remove-TempFiles @($tempBase, $tempUpd)
@@ -433,7 +433,7 @@ function Do-NewBase {
     Write-Log "--- Erstelle verschluesseltes Basis-Bundle ---" "Cyan"
 
     if (-not (Test-Path -LiteralPath $env:GIT_DIR)) { Fail "FEHLER: Git-Datenbank unter $env:GIT_DIR nicht gefunden!"; return }
-    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: MEGA-Ordner $MEGA_ORDNER nicht gefunden!"; return }
+    if (-not (Test-Path -LiteralPath $MEGA_ORDNER)) { Fail "FEHLER: Google-Drive-Ordner $MEGA_ORDNER nicht gefunden!"; return }
 
     Set-Progress 10 "[1/4] Sichere letzte Aenderungen..."
     Write-Log "[1/4] Sichere letzte Aenderungen..."
@@ -442,10 +442,10 @@ function Do-NewBase {
     if (-not $save.Ok) { Fail ("FEHLER bei git add/commit: " + $save.Msg); return }
     if (-not (Get-Sha "HEAD^{tree}")) { Fail "FEHLER: Das Repository enthaelt noch keine Commits."; return }
 
-    Set-Progress 20 "Pruefe MEGA-Stand..."
+    Set-Progress 20 "Pruefe Google-Drive-Stand..."
     if (-not (Confirm-RemoteUpdate $pw -AllowOverwriteOnError)) {
         Write-Log "Abgebrochen. Bitte zuerst 'Stand abrufen' ausfuehren." "Yellow"
-        Set-Progress 0 "Abgebrochen (MEGA-Stand unbekannt)"
+        Set-Progress 0 "Abgebrochen (Google-Drive-Stand unbekannt)"
         return
     }
 
@@ -468,12 +468,12 @@ function Do-NewBase {
         Set-Progress 92 "Pruefe verschluesselte Datei..."
         Write-Log "Pruefe verschluesselte Datei (Entschluesselungstest)..."
         if (-not (Test-Roundtrip $tempBundle $tempEnc $pw)) {
-            Fail "FEHLER: Entschluesselungstest fehlgeschlagen - MEGA-Dateien wurden NICHT veraendert." "Abgebrochen (Pruefung fehlgeschlagen)"
+            Fail "FEHLER: Entschluesselungstest fehlgeschlagen - Google-Drive-Dateien wurden NICHT veraendert." "Abgebrochen (Pruefung fehlgeschlagen)"
             return
         }
 
-        Set-Progress 96 "[4/4] Verschiebe nach MEGA..."
-        Write-Log "[4/4] Verschiebe Basis-Bundle nach MEGA..."
+        Set-Progress 96 "[4/4] Verschiebe nach Google Drive..."
+        Write-Log "[4/4] Verschiebe Basis-Bundle nach Google Drive..."
         Move-Item -LiteralPath $tempEnc -Destination $BASE_DATEI -Force
     } finally {
         Remove-TempFiles @($tempBundle, $tempEnc)
